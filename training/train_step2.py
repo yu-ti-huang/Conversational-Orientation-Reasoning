@@ -13,7 +13,7 @@ from transformers import (
     DataCollatorForLanguageModeling,
     BitsAndBytesConfig
 )
-from peft import LoraConfig, get_peft_model, TaskType, prepare_model_for_kbit_training
+from peft import PeftConfig, PeftModel, prepare_model_for_kbit_training
 
 
 class Step2Trainer:
@@ -58,28 +58,20 @@ class Step2Trainer:
             bnb_4bit_use_double_quant=True,
             bnb_4bit_quant_storage=torch.uint8
         )
+        # The previous stage saved a LoRA adapter, not merged weights. Load the
+        # base model, then attach that adapter as trainable so this stage keeps
+        # training it. Calling get_peft_model() here instead would wrap the model
+        # in a freshly initialized LoRA and discard the previous stage's weights.
+        base_model_name = PeftConfig.from_pretrained(self.model_name).base_model_name_or_path
         self.model = AutoModelForCausalLM.from_pretrained(
-            self.model_name,
+            base_model_name,
             quantization_config=bnb_config,
             device_map="auto",
             trust_remote_code=True,
             torch_dtype=torch.bfloat16,
         )
         self.model = prepare_model_for_kbit_training(self.model)
-
-        lora_config = LoraConfig(
-            task_type=TaskType.CAUSAL_LM,
-            r=16,
-            lora_alpha=32,
-            lora_dropout=0.05,
-            target_modules=[
-                "q_proj", "v_proj", "k_proj", "o_proj",
-                "gate_proj", "up_proj", "down_proj"
-            ],
-            bias="none",
-            use_rslora=True
-        )
-        self.model = get_peft_model(self.model, lora_config)
+        self.model = PeftModel.from_pretrained(self.model, self.model_name, is_trainable=True)
         self.model.enable_input_require_grads()
 
         trainable_params = sum(p.numel() for p in self.model.parameters() if p.requires_grad)

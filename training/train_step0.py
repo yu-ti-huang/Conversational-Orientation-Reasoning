@@ -3,6 +3,7 @@ import os
 import torch
 import gc
 import random
+import pandas as pd
 
 from datasets import Dataset
 from transformers import (
@@ -87,10 +88,32 @@ class Step0Trainer:
         all_params = sum(p.numel() for p in self.model.parameters())
         print(f"Trainable parameters: {trainable_params:,} ({100 * trainable_params / all_params:.2f}%)")
 
-    def prepare_dataset(self, json_path):
+    def remove_heldout_overlap(self, raw_data, heldout_csv_paths):
+        """Drop samples whose utterance and landmarks also appear in a held-out split.
+
+        step0_train.json contains the Step 3 validation and test utterances. Since
+        Step 3 continues training from this model, training Step 0 on them would let
+        the final model see the evaluation inputs.
+        """
+        heldout = set()
+        for path in heldout_csv_paths:
+            if not os.path.exists(path):
+                raise FileNotFoundError(
+                    f"{path} not found. It is needed to remove Step 3 val/test samples "
+                    "from Step 0 training; pass heldout_csv_paths=[] to skip this check."
+                )
+            df = pd.read_csv(path)
+            heldout.update(zip(df["original_text"], df["landmarks"]))
+
+        kept = [ex for ex in raw_data if (ex["input"], ex["landmarks"]) not in heldout]
+        print(f"Removed {len(raw_data) - len(kept)} samples that overlap Step 3 val/test")
+        return kept
+
+    def prepare_dataset(self, json_path, heldout_csv_paths=("step3_val.csv", "step3_test.csv")):
         with open(json_path, "r", encoding="utf-8") as f:
             raw_data = json.load(f)
         print(f"Loaded {len(raw_data)} samples")
+        raw_data = self.remove_heldout_overlap(raw_data, heldout_csv_paths)
 
         random.seed(42)
         random.shuffle(raw_data)
@@ -112,7 +135,7 @@ class Step0Trainer:
             examples["text"],
             truncation=True,
             padding=False,
-            max_length=256,
+            max_length=384,
         )
         result["labels"] = result["input_ids"].copy()
         return result
